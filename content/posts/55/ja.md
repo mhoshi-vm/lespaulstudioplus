@@ -1,162 +1,366 @@
 ---
-title: "Tanzu Platform お引越しメモ (Bosh Directorまで）"
-date: "2026-09-10T19:00:00+09:00"
-tags: ["Tanzu Platform", "Backup", "Restore", ""]
-thumbnail: img.png
-draft: true
+title: "fileTree を利用した build.gradle に Application Advisor をかけるメモ"
+date: "2026-11-09T13:00:00+09:00"
+tags: ["Application Advisor", "Spring", "Gradle"]
+thumbnail: img_1.png
 ---
 
+閉域網でつくられた build.gradle には独特な特徴があり、Application Advisor で使えるようにするには準備が必要です。
+今回は`fileTree`を使ってしまった例です。
+<!--more-->
 
-# BOSH Director Backup Procedure (CLI)
+## イントロダクション
 
-Reference notes for backing up the BOSH Director via `bbr` (BOSH Backup and Restore),
-including how to free up blobstore space beforehand if the director's persistent disk
-is too full to complete a backup.
+Application Advisor は、この記事で紹介したように Spring だけでない Java を常に最新の状態に保つためのツールです。
 
-## Environment facts
+https://notes.lespaulstudioplus.info/posts/50
+https://notes.lespaulstudioplus.info/posts/51
 
-- Ops Manager `om` target: `https://pivotal-ops-manager.vpsmart.aws.lespaulstudioplus.info`
-- BOSH Director `om` installation_name: `p-bosh`
-- BOSH Director IP: `192.168.200.2`
-- `bbr` SSH username: `bbr`
-- Credential reference (for the bbr SSH key): `.director.bbr_ssh_credentials`
-  (fields: `private_key_pem`, `public_key_pem`)
+Application Advisor が軌道にのってしまえば、アプリケーションの最新化に役立ちますが、最初のループが想像以上に大変になってしまう場合があります。
 
-### CLI aliases (from project CLAUDE.md)
+このブログでは、その中でも「fileTree を利用した build.gradle 」を Application Advisor で回すためのテクニックを紹介します。
 
-```bash
-alias bosh="BOSH_CLIENT=ops_manager BOSH_CLIENT_SECRET=<client-secret> BOSH_CA_CERT=/var/tempest/workspaces/default/root_ca_certificate BOSH_ENVIRONMENT=192.168.200.2 bosh"
+## 「fileTree を利用した build.gradle」って何？
+
+端的にいうとこんな build.gradle です。
+
+```
+dependencies {
+    implementation fileTree(dir: 'lib', include: ['*.jar'])
+}
 ```
 
-`om` config (`env.yaml`):
+これは、閉域網など Jar ファイルをネットワーク上でホストするためのレポジトリがない環境でよく見られる書き方です。
+以下の特徴を持っています。
 
-```yaml
-target: https://pivotal-ops-manager.vpsmart.aws.lespaulstudioplus.info
-connect-timeout: 30
-request-timeout: 1800
-skip-ssl-validation: true
-username: admin
-password: "<password>"
-decryption-passphrase: "<password>"
+- `fileTree` を使い依存関係のライブラリをローカルファイルシステム `lib/` というディレクトリから読み取る
+- その`lib/` に配置された jar ファイルをワイルドカード `'*.jar'` で定義している（もしくは、個別のファイル指定の場合もありうる）
+
+Gradle としては、これは問題なくコンパイルしてしまいます。
+しかし、`fileTree` で読み込まれた jar は Gradle の依存関係グラフ上ではただのファイルパスであり、group / artifact / version を持ちません。
+そのため Application Advisor としては、このままだと `advisor build-config get` や `advisor upgrade-plan get` の段階でアップグレードするべき対象の依存関係をリストアップできず、実行したとしても中途半端な実行結果になってしまいます。
+
+これを乗り越えるために、以下の手順で `build.gradle` を直す必要があります。
+
+- build.gradle から fileTree をなくしていく
+- リモート Maven レポジトリを用意して、Application Advisor を実行
+
+この流れを解説していきます。
+なお、`fileTree` は gradle 固有のものであり、Maven を使っている場合は該当しない機能となります。
+とはいえ、Maven でもこういった閉域網特有の書き方があるので、今後ブログにしていきます。
+
+### build.gradle から fileTree をなくしていく
+
+`fileTree` のままだと、Application Advisor が依存関係の識別子を理解できません。
+`lib` にある jar ファイルから、記載すべきGAV(group,artifact,version)を導き出して一覧していく必要があります。
+
+機械的にやる場合以下の流れになります。
+
+- jar ファイルの中に `META-INF/maven/<group>/<artifact>/pom.properties` が存在する場合、そのファイルからGAVを導き出す
+- 上記がない場合（Spring や Spring Boot のように Gradle でビルドされたものなど、Maven 以外でビルドされた jar）は、Jar の SHA-1 値と Maven Central を照らし合わせて算出をする。
+
+なお、後者を行うには Maven Central にアクセスできる端末で実行する必要があります。
+
+まず、以下のスクリプトで `pom.properties` を探し読み解きに行きます。
+スクリプト名は `./jar-coords.sh` とします。
+
+```
+#!/usr/bin/env bash
+# Print group:artifact:version for every jar in a folder, the first step of
+# turning a `fileTree(dir: 'lib')` build into one coordinate per jar. Needs no
+# network, so it runs inside the air-gapped site.
+#
+#   1. Maven writes META-INF/maven/<group>/<artifact>/pom.properties into every
+#      jar it builds; read it. A shaded jar carries several, so prefer the one
+#      whose artifactId matches the file name.
+#   2. Jars not built by Maven (Spring and Boot use Gradle; Tomcat and Lombok
+#      use Ant) have none. They are printed as "?? <jar> sha1=<hash>" for
+#      sha1-lookup.sh to resolve.
+#
+# flatDir finds a jar only by <artifactId>-<version>.jar, so a coordinate whose
+# jar is named otherwise gets a "# RENAME" note.
+set -euo pipefail
+dir=${1:-lib}
+for j in "$dir"/*.jar; do
+  f=$(basename "$j")
+  props=$(unzip -Z1 "$j" 2>/dev/null | grep -E '^META-INF/maven/[^/]+/[^/]+/pom\.properties$' || true)
+  best=""
+  for p in $props; do
+    [[ $f == "$(cut -d/ -f4 <<< "$p")-"* ]] && best=$p && break
+  done
+  [[ -z $best ]] && best=$(head -1 <<< "$props")
+  if [[ -n $best ]]; then
+    unzip -p "$j" "$best" | tr -d '\r' | awk -F= -v f="$f" '
+      /^groupId=/ {g = $2} /^artifactId=/ {a = $2} /^version=/ {v = $2}
+      END {print g ":" a ":" v (f == a "-" v ".jar" ? "" : "   # RENAME to " a "-" v ".jar")}'
+  else
+    echo "?? $f sha1=$(shasum "$j" | cut -d' ' -f1)"
+  fi
+done | sort
 ```
 
-Actual secret values live in the project's `CLAUDE.md` — don't duplicate them elsewhere.
+例えば以下のように実行します。（こちらはインターネットなくても実行が可能）
 
-## 1. Check disk space before attempting a backup
-
-`bbr` streams the director's blobstore (`/var/vcap/store/blobstore`) plus small DB
-dumps (director db, credhub db, uaa db, postgres) down to wherever you run `bbr` from.
-**The destination needs free space roughly equal to the current blobstore size** —
-uncompressed, and bbr does not stream-compress to disk as it goes.
-
-```bash
-# Local destination disk
-df -h .
-
-# Remote director disk usage
-ssh -i bbr_ssh_key.pem bbr@192.168.200.2 \
-  "sudo df -h /var/vcap/store; sudo du -sh /var/vcap/store/*"
+```
+./jar-coords.sh lib > coords.txt
 ```
 
-If free space is tight relative to blobstore size, do the cleanup in step 2 first.
+すると、以下のように解決できた依存関係が出力され、`pom.properties` が存在しなかった jar ファイルは先頭に "??" がついて出力されます。
 
-## 2. (Optional) Shrink the blobstore with `bosh clean-up`
-
-Unused releases, stemcells, and compiled packages accumulate on the director over
-time (frequent upgrades, stemcell churn, tile redeploys) and are not removed
-automatically. See: https://knowledge.broadcom.com/external/article/428186
-
-```bash
-# See what would be removed, without deleting anything
-bosh clean-up --dry-run -n --tty --no-color
-
-# Conservative cleanup: removes unused resources, keeps orphaned disks and the
-# 2 most recent stemcell/release versions
-bosh clean-up -n
-
-# Aggressive cleanup: removes ALL unreferenced releases/stemcells/compiled
-# packages, but still keeps orphaned disks
-bosh clean-up --all --keep-orphaned-disks -n
-
-# Most aggressive: also removes orphaned disks
-bosh clean-up --all -n
+```
+?? spring-boot-2.7.2.jar sha1=a471deae9d806afa28ab888f75d46cff6e2f118c
+org.apache.logging.log4j:log4j-api:2.17.2
 ```
 
-Notes:
-- `clean-up` only ever removes resources that are *unreferenced* by any current
-  deployment — it won't touch anything actually in use, so it may report nothing
-  to clean up if the blobstore is legitimately full of in-use artifacts.
-- After `--all`, disk usage may take a short while to settle (async reclaim) —
-  re-run `df -h` / `du -sh` a minute later if numbers look inconsistent.
-- This is disruptive in the sense that removed release/stemcell versions can no
-  longer be used to redeploy without re-uploading them — fine for versions no
-  longer referenced by any deployment, but confirm that's the case for your
-  environment before running `--all`.
+次に以下のようなスクリプトを用意します。これは、SHA-1 値から目的の依存関係のGAV値を取り出します。
+ファイル名は、`./sha1-lookup.sh` とします。
 
-## 3. Extract the bbr SSH private key from Ops Manager
-
-```bash
-om -e env.yaml credentials -p p-bosh -c .director.bbr_ssh_credentials -t json \
-  > bbr_ssh_creds.json
-
-# Extract the private_key_pem field and write it out as a real PEM file
-python3 -c "
-import json
-d = json.load(open('bbr_ssh_creds.json'))
-open('bbr_ssh_key.pem', 'w').write(d['credential']['private_key_pem'])
-"
-chmod 600 bbr_ssh_key.pem
+```
+#!/usr/bin/env bash
+# Resolve the "?? <jar> sha1=<hash>" lines jar-coords.sh prints, by asking
+# Maven Central which artifact has that SHA-1. Run it on a machine WITH network
+# access; only file names and hashes leave the site.
+#
+#   grep '^??' coords.txt | ./sha1-lookup.sh
+#
+# A jar Central does not know is internal or patched: give it a coordinate of
+# your own and name the file to match.
+set -euo pipefail
+while read -r _ jar sha; do
+  sha=${sha#sha1=}
+  id=$(curl -sSf "https://search.maven.org/solrsearch/select?q=1:$sha&wt=json" \
+    | python3 -c 'import sys, json; d = json.load(sys.stdin)["response"]["docs"]; print(d[0]["id"] if d else "")')
+  echo "${id:-?? $jar not on Central}"
+done
 ```
 
-## 4. Pre-backup check
+そして、以下のように実行して GAV 値を取り出します。(これは Maven Central へのアクセスが必須)
 
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  pre-backup-check
+```
+grep '^??' coords.txt | ./sha1-lookup.sh
 ```
 
-## 5. Run the backup
+結果として、以下のような値が取れます。
 
-Run this in `tmux`/`nohup` or background it — it can take a long time depending on
-blobstore size.
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  backup
+```
+org.springframework.boot:spring-boot:2.7.2
 ```
 
-This produces a timestamped directory (e.g. `192.168.200.2_YYYYMMDDThhmmssZ/`)
-containing per-job backup archives (director, blobstore, credhub db, uaa db,
-count-cores) plus a metadata file.
+なお、`search.maven.org/solrsearch` は Maven Central の旧来の検索 API であり（現在は central.sonatype.com に移行中）、応答が不安定なことがあります。
+失敗する場合は時間をおいて再実行してください。
 
-## 6. If the backup fails or is interrupted: clean up before retrying
+そして`build.gradle` を以下のように書き直します。
 
-`bbr` leaves locks and remote staging data (under `/var/vcap/store/bbr-backup` on
-the director) if a backup run dies mid-way. Always run this before attempting
-another backup:
+```
+repositories {
+    flatDir {
+        dirs 'lib'
+    }
+}
 
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  backup-cleanup
+dependencies {
+    implementation 'org.apache.logging.log4j:log4j-api:2.17.2'
+    implementation 'org.springframework.boot:spring-boot:2.7.2'
+}
 ```
 
-This unlocks any jobs left locked (e.g. uaa, credhub) and removes remote temp
-files. Safe to run any time; it's a no-op if the director is already clean.
+ポイントとしては以下です。
 
-## Troubleshooting reference
+- `lib/` を `fileTree` と指定するのではなく、`repositories` の `flatDir` にして、ローカルレポジトリとして指定をする
+- `dependencies` で先ほどの手順で見つかった依存関係をすべて明示指定していく
+- `flatDir` は group を無視し、`<artifactId>-<version>.jar` というファイル名で jar を探します。Gradle 的には group は何を書いても動きますが、Application Advisor は group も含めて依存関係を識別するので、正しい group を書く必要があります
 
-| Symptom | Cause | Fix |
-|---|---|---|
-| Backup fails partway with "no space left on device" | Destination disk smaller than blobstore | Free space (step 2), or run `bbr` from/to a host with more disk (blobstore-size + overhead) |
-| Backup left director locked / next attempt errors about existing backup | Previous run died without cleanup | `bbr director ... backup-cleanup` before retrying |
-| `bosh clean-up --dry-run` shows nothing removable | Blobstore is genuinely all in-use artifacts | Nothing to reclaim via clean-up; reduce deployed product/stemcell versions instead, or size the backup destination for the real blobstore size |
-| `du -sh` numbers look inconsistent right after `clean-up --all` | Async disk reclaim still settling | Wait ~1 min and re-check |
+さらに`transitive = false` のオプションの追加が推奨されます。
+これは、推移的依存関係の検索を止めるものです。
+`flatDir` 自体は POM を持たないため推移的依存関係は解決されませんが、`mavenLocal()` やミラーなど POM を持つレポジトリが混在すると、`lib/` にない推移的依存関係の取得が走ります。
+ローカルに Jar ファイルをコピーしている場合、大抵は必要最小限のもののみを転送しているので、この際、不足分が `lib/` にないとオフラインビルドが失敗します。その予防となります。
+
+```
+allprojects {
+    configurations.all {
+        transitive = false
+    }
+}
+```
+
+### buildscript の fileTree もなくしていく
+
+`dependencies` だけでなく、Gradle プラグイン自体も `fileTree` で読み込んでいるケースがよくあります。
+
+通常、ネットワークがある環境での古い書き方は以下のように `classpath` 1 行で済みます。
+プラグインが必要とする jar は、プラグインの POM から推移的に解決されます。
+
+```
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'org.springframework.boot:spring-boot-gradle-plugin:2.7.2'
+    }
+}
+
+apply plugin: 'java'
+apply plugin: 'org.springframework.boot'
+apply plugin: 'io.spring.dependency-management'
+```
+
+これが閉域網では、以下のように `fileTree` になっていることがあります。
+
+```
+buildscript {
+    dependencies {
+        classpath fileTree(dir: 'lib', include: ['*.jar'])
+    }
+}
+
+apply plugin: 'java'
+apply plugin: 'org.springframework.boot'
+apply plugin: 'io.spring.dependency-management'
+
+dependencies {
+    implementation fileTree(dir: 'lib', include: ['*.jar'])
+}
+```
+
+Gradle 的にはこれでも動きます（`fileTree` なので `repositories` すら不要です）。
+しかし、Spring Boot のアップグレードでは Spring Boot Gradle プラグインのバージョンも上げる必要があり、プラグインのバージョンが jar のファイル名にしか存在しない状態では、Application Advisor はそれを認識も書き換えもできません。
+そのままだと、ライブラリは Spring Boot 3 に上がったのに、プラグインは 2.7 のまま、という中途半端な状態になってしまいます。
+
+こちらも `dependencies` と同様に GAV で書き直します。
+
+```
+buildscript {
+    repositories {
+        flatDir { dirs 'lib' }
+    }
+    configurations.classpath { transitive = false }
+    dependencies {
+        classpath 'org.springframework.boot:spring-boot-gradle-plugin:2.7.2'
+        classpath 'io.spring.gradle:dependency-management-plugin:1.0.12.RELEASE'
+        classpath 'org.springframework.boot:spring-boot-loader-tools:2.7.2'
+        classpath 'org.springframework:spring-core:5.3.22'
+        classpath 'org.apache.commons:commons-compress:1.21'
+        // ...その他プラグインが必要とする jar
+    }
+}
+```
+
+ポイントとしては以下です。
+
+- 本来 POM から推移的に解決されるプラグインの依存 jar も、`transitive = false` の前提ではすべて列挙する必要があります。どの jar が必要かは、ネットワークがある端末で通常の `classpath` 1 行の `build.gradle` に対して `./gradlew buildEnvironment` を実行すると確認できます
+- `allprojects { configurations.all { ... } }` は `buildscript` 側には効かないので、`buildscript` の中で `configurations.classpath { transitive = false }` を指定します
+- `classpath fileTree(dir: 'lib', include: ['*.jar'])` だと、アプリケーションの jar もプラグイン側のクラスパスに入っていました。逆に `dependencies` 側にはプラグインの jar は記載しないでください
+
+### オフラインでベースラインを確認
+
+最終的に以下のような `build.gradle` になります。
+
+```
+buildscript {
+    repositories {
+        flatDir { dirs 'lib' }
+    }
+    configurations.classpath { transitive = false }
+    dependencies {
+        classpath 'org.springframework.boot:spring-boot-gradle-plugin:2.7.2'
+        classpath 'io.spring.gradle:dependency-management-plugin:1.0.12.RELEASE'
+        classpath 'org.springframework.boot:spring-boot-loader-tools:2.7.2'
+        classpath 'org.springframework:spring-core:5.3.22'
+        classpath 'org.apache.commons:commons-compress:1.21'
+        // ...その他プラグインが必要とする jar
+    }
+}
+
+apply plugin: 'java'
+apply plugin: 'org.springframework.boot'
+apply plugin: 'io.spring.dependency-management'
+
+repositories {
+    flatDir {
+        dirs 'lib'
+    }
+}
+
+allprojects {
+    configurations.all {
+        transitive = false
+    }
+}
+
+dependencies {
+    implementation 'org.apache.logging.log4j:log4j-api:2.17.2'
+    implementation 'org.springframework.boot:spring-boot:2.7.2'
+    // ...jar-coords.sh / sha1-lookup.sh で見つかった残りの依存関係
+}
+```
+
+ここまで来たら、オフラインでのビルドが成功するか確認します。
+
+```
+./gradlew --offline bootJar
+```
+
+なお、`./gradlew`（Gradle Wrapper）は初回に Gradle 本体をダウンロードするため、閉域網では使えないことがあります。
+その場合は端末にインストール済みの `gradle --offline bootJar` で確認してください。
+
+ここまで来ることでベースラインに到達しました。
+
+なお、ここまで可能な限り汎用的な手順にはしたものの、`build.gradle` の書き方次第では別の工夫や応用が必要な点はご了承ください。
+
+### Application Advisor を実行
+
+ここまで `build.gradle` を修正すれば、あとは Application Advisor の実行です。
+なお、実行前に注意が必要なのが、Application Advisor が実行された場所から更新先の Jar ファイルが入手可能なMavenレポジトリにアクセスができる必要があります。
+その際の Maven レポジトリも最小限のアップグレードのアセットではなく、基本的には公共のレポジトリのミラーとして構成されていることが強く推奨されます。
+
+さて、ここからは Maven のレポジトリがセットできた前提となるので、以下の行を消します。
+
+```
+repositories {
+    flatDir {
+        dirs 'lib'
+    }
+}
+
+allprojects {
+    configurations.all {
+        transitive = false
+    }
+}
+```
+
+`buildscript` 側の `flatDir` と `configurations.classpath { transitive = false }` も同様に消します。
+
+なお、`repositories` を全て消してしまうと当然、そもそもの検索すべきレポジトリがなくなってしまいます。
+そこで、Maven のレポジトリを追記する必要が出てきます。
+様々な方法があるのですが、ミラーレポジトリに `kagami` を使えば、`$HOME/.gradle/init.gradle` にレポジトリを記載する方法が紹介されているので参考にしてください。
+その際、`buildscript`（Gradle プラグインの解決）側からもミラーが参照されるようになっているかも確認してください。
+
+https://github.com/making/kagami
+
+![img.png](img.png)
+
+ここで `transitive = false` を外すと推移的依存関係が解決されるようになるため、依存関係グラフはベースラインとは変わります。
+`./gradlew dependencies` の結果を前後で比較しておくと安心です。
+
+また、`transitive = false` の前提で列挙した依存関係（例えば `org.springframework:spring-core:5.3.22` のような、本来は推移的に入ってくるもの）が `build.gradle` に明示的なバージョン付きで残っています。
+`io.spring.dependency-management` では、依存関係に直接書かれたバージョンが BOM より優先されるため、Spring Boot のバージョンを上げても、これらの行が古いバージョンのまま残ってしまう可能性があります。
+そのため、ミラーに切り替えたタイミングで以下のいずれかを行うことをお勧めします。
+
+- 推移的に入ってくるものを削除し、本当の直接依存（starter など）だけに絞る
+- BOM が管理している依存関係からはバージョン指定を外す
+
+ここまで来たら、`--offline` を指定せずともビルドができることを確認します。
+
+```
+./gradlew bootJar
+```
+
+これが成功すれば、`upgrade-plan apply` や `patch apply` を実行できるようになります。
+
+なお、繰り返しですが、汎用的な手順にはつくっているものの、`build.gradle`の書き方で微調整は必要になると思われます。
+
+## まとめ
+
+Application Advisor にとってやっかいな `fileTree` の対応方法について書きました。
