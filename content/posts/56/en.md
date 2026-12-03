@@ -23,7 +23,7 @@ It is bound to overflow the vRAM of my A100, which has only 40GB, so the fact th
 
 ## 30 Tokens/s... Hmm
 
-This is the speed of Maya-XS: roughly 30 tok/s. (The model name in the top right says Swift, but please ignore that.)
+This is the speed of Maya-XS: roughly 30 tok/s. (The model name in the top left says Swift, but GLM5.3 is actually being used.)
 
 ![gif_1.gif](gif_1.gif)
 
