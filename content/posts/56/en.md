@@ -23,9 +23,16 @@ It is bound to overflow the vRAM of my A100, which has only 40GB, so the fact th
 
 ## 30 Tokens/s... Hmm
 
+This is the speed of Maya-XS: roughly 30 tok/s.
+
+![gif_1.gif](gif_1.gif)
+
+I originally tried Maya-S, but the results were underwhelming, so I switched to Maya-XS, which is what you see here.
+Below I'll go into a bit more detail.
+
 ### First, Maya-S
 
-So, here are the benchmarks. Hmmmm.
+First, the Maya-S benchmarks. Hmmmm.
 It is clearly slower than Strata. I'm using Maya-S, so the model is already quantized to a fair degree.
 
 | Metric | Strata, Swift 1.5 IQ3_S (128K) | Maya v1.1.92, Maya-S (128K) |
@@ -43,12 +50,7 @@ With Strata, thanks to the model size, most of the work could be done in vRAM, b
 
 ### Next, Maya-XS
 
-Below is Maya-XS, a lower-precision model, generating code. This runs at roughly 30 tok/s.
-The speed improves slightly over Maya-S, to a "hmm? this might actually be usable?" level.
-
-![img_4.png](img_4.png)
-
-Here are the benchmark results.
+Below are the benchmark results for Maya-XS, a lower-precision model.
 
 | Maya v1.1.92 on A100 40 GB, 128K context, no drafting | Maya-S (96.5 GB, IQ2_XXS) | Maya-XS (73.4 GB, IQ1_S) |
 |---|---|---|
@@ -58,6 +60,7 @@ Here are the benchmark results.
 | Experts in VRAM / RAM tier | 4,607 / 8,739 | **6,338 / 7,292** |
 | Load time | 144 s | 100 s |
 
+That brings it up to 20-30 tok/s, which is in practical territory.
 Maya-XS uses 1-bit quantization, so I do wonder whether its accuracy holds up.
 
 ### Conclusion: Does Speed Really Matter That Much?
