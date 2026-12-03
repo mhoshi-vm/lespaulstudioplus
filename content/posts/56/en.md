@@ -41,12 +41,14 @@ It is clearly slower than Strata. I'm using Maya-S, so the model is already quan
 | Decode, steady | 91–111 tok/s | **15–18 tok/s** |
 | Prefill | ~2,860 tok/s | **1,002 tok/s** |
 
-As the results show, prefill exceeds 1000 tok/s, so it's not bad, but... that's about it.
-It's also slow [compared with benchmarks other people have reported](https://github.com/mw00/project-maya/tree/main/bench/results)...
+[Compared with benchmarks other people have reported](https://github.com/mw00/project-maya/tree/main/bench/results), decode (output tokens) in particular is slow...
 
 The slowness seems to come less from the A100 and more from the slow CPU and memory of my machine, which hit performance directly.
 The "Xeon E5-2697 v4" is a CPU more than 10 years old, and its memory (DDR3 and the like) is much slower than modern specs.
 With Strata, thanks to the model size, most of the work could be done in vRAM, but Maya is the opposite: it seems to lean on the CPU and memory more than on vRAM.
+
+Prefill, on the other hand, exceeds 1000 tok/s, which is actually fast. I think this is precisely because it needs no transfers between the GPU and CPU, so it can run purely on the A100's own specs.
+It's the A100's memory bus transfer speed being put to full use.
 
 ### Next, Maya-XS
 
@@ -66,6 +68,7 @@ Maya-XS uses 1-bit quantization, so I do wonder whether its accuracy holds up.
 ### Conclusion: Does Speed Really Matter That Much?
 
 So, judging by speed alone, Maya-XS is at a "maybe it's usable" level.
+That said, perceived speed isn't everything when it comes to LLMs.
 Strata is my main engine, but depending on the accuracy, I might use Maya a bit more.
 
 ## Strata Since Then
