@@ -1,98 +1,157 @@
 ---
-title: "CPU(E5 2697v4) に Qwen3.6:35b-a3b を動かすためのメモ"
-date: "2026-09-14T19:00:00+09:00"
-tags: ["PrivateAI", "LLM", "CPU", "AI", "Qwen"]
-thumbnail: img_1.png
-draft: true
+title: "A100 (40GB) + Maya で GLM5.3-Flash を動かしたメモ（と Strata についてのアップデート）"
+date: "2026-12-04T12:00:00+09:00"
+tags: ["PrivateAI", "LLM", "CPU", "AI", "Qwen", "GLM"]
+thumbnail: img_3.png
 ---
 
-[前回](../52) の記事で GPU 向けのLLMをチューニングしましたが、そこで得た知見がCPU側で動かすLLMに役立った(?)のでそのメモです。
-化石のようなCPUなので、スピードは全く期待していないですが、MoEモデルを使うことでそれまで悩まされていた正確性がかなり良くなった印象です。
+我が家に NVIDIA の GPU である A100 が来て数ヶ月が経ちました。Strata が気に入ってはいるのですが、さらに上位のモデルである GLM 5.3 を Maya で動かしてみました。
+Strata についても安定して稼働しているので、近況をアップデートします。
 <!--more-->
 
-## 遅い！が正確に返答！
+なお、この記事の "tok/s" が何？という人は、[前回記事の 140 tok/s の時の GIF](https://notes.lespaulstudioplus.info/posts/53#140-token-s) をスピードの基準に考えてください。
 
-まずは、細かい説明より、結果を。
-今回は ollama を使って起動しました。
+## Maya を使ってみた
 
-```
-export OLLAMA_CONTEXT_LENGTH=32768
-export OLLAMA_KV_CACHE_TYPE=f16  
-                                  
-export OLLAMA_FLASH_ATTENTION=1   
-export OLLAMA_KEEP_ALIVE=-1       
-export OLLAMA_LOAD_TIMEOUT=0      
-export OLLAMA_NUM_PARALLEL=1      
+[この記事](../52) で Strata を使っていますが、GLM 5.3 を家庭用 GPU で動かす専用のエンジンとして [Project Maya](https://github.com/mw00/project-maya) があります。
+Maya も Strata と同じく、100B 以上・100GB 以上の巨大モデルを、それより小さい GPU / vRAM で稼働させるためのプロジェクトです。本来は難しいことなのですが、Mixture of Experts (MoE) の特徴を活かし、
+GPU vRAM に載せるべき量を最適化することで実現しています。
 
-ollama serve &
+Strata は Qwen 3.8 にかなり最適化されていますが、さらにデカいモデルである GLM 5.3 に最適化したのが Maya であり、どの程度のパフォーマンスが出るのか見てみました。
+なお、Qwen3.8 Flash-Next は 125B モデルですが、GLM5.3-Flash-Next は 321B モデルです。量子化されたものを使っても、モデルサイズは 100GB 以上あります。
+40GB しかない私の A100 の vRAM から溢れることは必至であり、動くだけでもすごいといえるでしょう。
 
-# Pull once, then run with the reasoning-effort default from "Extra Parameters"
-ollama pull qwen3.6:35b-a3b
-```
+## 30 Token/s、うーん
 
-GPUと違い、Token per second という指標は違う気がするので、画像のOCRをやらせてみました。
+### まず Maya-S
 
+というわけで、以下がベンチマークです。うーーーん。
+明らかに、スピードは Strata に比べて遅いです。Maya-S を使っているので、ある程度量子化されたモデルです。
 
-![img.gif](img.gif)
+| Metric | Strata, Swift 1.5 IQ3_S (128K) | Maya v1.1.92, Maya-S (128K) |
+|---|---|---|
+| Model size | 84 GB | 96.5 GB |
+| Decode, steady | 91–111 tok/s | **15–18 tok/s** |
+| Prefill | ~2,860 tok/s | **1,002 tok/s** |
 
-過去に 10B 以下パラメーターのモデルで試した時は、最初は応答が返ってきて驚きはしました。が、
-まともなことをやらせると、非常に小さいコンテキストサイズで前後のやり取りが全く覚えられない、といった点や
+この結果にあるよう、Prefill は 1000 tok/s を超えているので、悪くはないけど・・・な数字です。
+[他の人が報告しているベンチマークと比較](https://github.com/mw00/project-maya/tree/main/bench/results) しても遅いです・・・。
 
+なお、このスピードの遅さですが、A100 というより、私が使っているマシンの CPU・メモリの遅さがダイレクトに効いてしまっているようです。
+"Xeon E5-2697 v4" という 10 年以上前の CPU であり、DDR3 などのメモリ転送速度も現代のスペックと比較してかなり遅いです。
+Strata の場合はモデルサイズのおかげで大半を vRAM で処理できましたが、Maya は逆で、vRAM 以上に CPU / メモリを使ってしまっているようです。
 
-使い始めたばかりですが、以下のような所感です。
+### 次に Maya-XS
 
-- CPUが化石なので、もう少し早くすれば
-- Claude Opus 5 などと比較すると、同じタスクでもだいぶ完了までに時間がかかる印象がある。
-- 出来上がったコードは Opus 5 と比較しても（私レベルだと）遜色がない。
-- A100 に、Qwen3.8:27b が乗ると、vRAM をほぼ使い尽くすため、その他何も乗る余地がない。
-- vRAM から溢れないよう、256k のコンテキストウィンドウを 220k に絞っている。（もう少し攻められる気もする）
-- 256k のコンテキストウィンドウが意外にも大きな弱点になりうる。
-特に大規模なコードだと、最初の読み込み＋プラン策定だけで、半分近くのコンテキストを使い切ってしまうことがある。
-コンテキストが限界に到達すると基本的に新しいタスクが受け付けられなくなる。
-- 220K の max_model_len を設定してしまったせいで、フル長のリクエストの場合、基本的に 1 Concurrent Request ほどしか受け付けられない（実測では 225,280 トークンあたり 1.10x で、短いリクエストなら複数同時も可能）。
-- 私レベルだと自由に使える Claude という印象で、単純に楽しい。
+精度を落とした Maya-XS でコード生成をさせたものが以下です。これで大体 30 tok/s です。
+Maya-S と比べてスピードが若干改善し、うーん？使い物になるかも？というレベルです。
 
-## A100 の特徴
+![img_4.png](img_4.png)
 
-私も GPU を利用した LLM は初めてですが、改めて各 GPU のキャラクター差が大きいことがわかりました。今回私が学んだ A100 の特徴です。
+ベンチマーク結果です。
 
-- データセンター向けモデルなので、vRAM のメモリ帯域が 1.6TB/s あります（80GB モデルだと 2.0TB/s）。
-最新のハイエンドなコンシューマー向け GPU と比べても遜色ない（もしくはそれ以上の）帯域があり、これが Token/s に大きく寄与している。
-- vRAM が 40GB あり、ミッドレンジの 20B ~ 30B パラメーターの LLM モデルを載せることができる。
-- ただ、コンテキスト分の vRAM も必要であり、フル精度（bf16）のモデルではなく、量子化されたモデルを使って可能な限り、メモリの消費量をおさえることが望ましい。
-- CPU 側のメモリにオフロードも可能だが、それを行うと極端にパフォーマンスが落ちるので慎重にやるべき。
-- A100 の最大の弱点は「古い」こと。6年前のモデルなので、現代のモデルの量子化手法 FP8（H100/H200 モデル想定）、FP4、NVFP4（Blackwell モデル想定）などの量子化に対応できないため、メモリ圧縮の効率がわるい。
-- 今でも高価（になってしまった）
+| Maya v1.1.92 on A100 40 GB, 128K context, no drafting | Maya-S (96.5 GB, IQ2_XXS) | Maya-XS (73.4 GB, IQ1_S) |
+|---|---|---|
+| Decode (median of 3 x 256 tokens) | 16.4 tok/s (15.9-18.3) | **25.9 tok/s (23.6-28.5)** |
+| Prefill, 2K prompt | 324 tok/s | **489 tok/s** |
+| Prefill, 8K prompt | 1,002 tok/s | **1,341 tok/s** |
+| Experts in VRAM / RAM tier | 4,607 / 8,739 | **6,338 / 7,292** |
+| Load time | 144 s | 100 s |
 
-## vLLM パラメーターの意味
+Maya-XS は 1 bit 量子化のため、精度が大丈夫なのかは気になるところです。
 
-以下のような意味をもちます。
+### 結論：スピードはそんなに重要？
 
-- **cyankiwi/Qwen3.8-27B-AWQ-INT4** ：上にもあるよう、A100 だと、現代的な量子化がデフォルトでは選べないです。
-（ネット上では動かした猛者もいるようですが・・・）[cyan.kiwi](https://cyan.kiwi/) が提供している、古い GPU に対して最適化されたモデルを使っています。
-- **quantization compressed-tensors** : モデルは AWQ（Activation-aware Weight Quantization）の名前が入っているのですが、モデルカードによると [compressed tensors](https://pypi.org/project/compressed-tensors/) が有効になっていたようで、それを設定しました。
-- **tensor-parallel-size** : 今回は GPU が1枚なので必然的に 1
-- **gpu-memory-utilization** : これは起動時に `[gpu_worker.py:575] CUDA graph memory profiling is enabled (default since v0.21.0). The current --gpu-memory-utilization=0.9300 is equivalent to --gpu-memory-utilization=0.8999 without CUDA graph memory profiling. To maintain the same effective KV cache size as before, increase --gpu-memory-utilization to 0.9601. To disable, set VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS=0.`
-というメッセージが vLLM から出てきたので、93%分のメモリを確保するために、この設定を入れました。もうすこし攻める余地はあると思う。
-- **max-model-len**: `gpu-memory-utilization` を 93% に設定した結果、`[gpu_worker.py:560] Available KV cache memory: 15.45 GiB [kv_cache_utils.py:2177] GPU KV cache size: 246,735 tokens`という結果がかえってきた。
-最終的には、この値まであげることができるのですが、一旦 220k で設定を止めました。なお、vLLM 起動時のログに「mamba page size」「qwen_gdn_attention_core」といった記述があり、これは qwen の [Gated DeltaNet](https://github.com/rasbt/LLMs-from-scratch/blob/main/ch04/08_deltanet/README.md)（線形アテンション）がハイブリッドで使われているためのようで、それによって KV Cache size がかなり圧縮されているようです。
-- **kv-cache-dtype**: これは GPU 自体が対応しているかは関係なく、計算時のパラメーターなので、FP8 が設定可能なはずです。
-FP16 より FP8 にすることで、メモリの使用量は半分にできる、というのが机上の考えです。ただ、上の max-model-len にあるよう、すでに KV Cache の圧縮がかなり効果がでているので、デフォルトの auto のままにしています。
-今後コンテキストをさらに圧縮したい場合に検証します。
-- **enable-auto-tool-choice** : Tool 実行をするためのパラメーターなので、ほぼ必須で入れています。
-- **default-chat-template-kwargs '{"reasoning_effort": "low"}'** : Qwen のモデルはデフォルトで xhigh の理由づけが設定されており、
-放っておくと、モデルが必要以上に長考を繰り返す可能性があるので、デフォルトを low にしておきます。
-- **enable-prefix-caching** : これを起動した結果 `Warning: Prefix caching in Mamba cache 'align' mode is currently enabled. Its support for Mamba layers is experimental. Please report any issues you may observe.` と出ており、
-Experimental ではあるものの、設定が有効になっているようで、Cache ヒット率も上がったので、有効にしました。
+よって、スピードだけ見ると、Maya-XS ならもしかしたら使えるかも、というレベルかと思います。
+Strata をメインエンジンにしていますが、精度次第ではこちらをもう少し使うかもしれません。
 
-ちなみに、vLLM ではなく、Ollama でも最初は試していました。
-ただし、Ollama の場合、以下のエラーに悩まされ、あまり細かいパフォーマンスチューニングができなかったです。
+## Strata のあれから
 
-https://github.com/ollama/ollama/issues/17778
+[この記事](../52) から数ヶ月経ちましたが、改めて、私の LLM は以下の環境で動いています。
 
-一般的にも、GPU 上で LLM を使い、より細かいチューニングをしたければ、vLLM を使用することが世の共通認識のようです。
+- vSphere 上の仮想マシン
+- CPU 8 Cores / Xeon E5-2697 v4
+- Memory 80GB
+- Disk 150GB / NVMe
+- A100 40GB をパススルーにてアサイン
+- モデルとしては、[Swift 1.5](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#swift-15) の IQ3_S サイズを利用
+- コンテキストサイズとしては、256K サイズを利用
 
+vCenter 上では、こんな風に見えています。
 
-## まとめ
+![img.png](img.png)
 
-A100 に最新のモデルをなかなかのスピードで動かせて嬉しいです。
+メモリサイズはちょこちょこ変えています。主に KV Cache の値を変えており、最大 256K のコンテキストを保持できるようにメモリをアサインしています。
+
+改めて、このスピード。Strata の一番軽量なモデルでは 140 Token/s が出ていましたが、IQ3_S にしたため少し遅くなりました。
+Decode（出力トークン）は平均 70-80 token/s のレンジで、調子がいいと 100 token/s を超えてきます。
+片や Prefill（入力トークン）は 2000 token/s を超えており、調子がいいと 4000 token/s(!!!) を超えています。
+
+![img_2.png](img_2.png)
+
+主には、こんな用途で使っています。（全てデモアプリケーション開発目的）
+
+- コーディングアシスト
+- 画像解析、感情分析などのデータ分類
+- [株価予想（おもちゃ）](https://github.com/mhoshi-vm/avgo-stock-blog/tree/main)
+- 土日の環境の自動アップグレード
+
+特に、自分が業務をしていないときに、ひたすら放置で数時間プロンプトを回せるのが気に入っています。
+「土日の環境の自動アップグレード」は面白いユースケースなので、いつかまとめます。
+
+## Strata の弱点
+
+そんな Strata も数ヶ月使ってみて、弱点を感じています。列挙していきます。
+
+### 弱点 1: パラレル実行に弱い
+
+特に困っている弱点です。Strata はプロンプトを先読みしてエキスパートを配置し、可能な限り GPU / vRAM で処理を完結させる仕組みです。
+この仕組みにより、単一のプロンプトなら 100 token per sec を維持できるのですが、複数のプロンプト、かつ完全に話題が違うものが来ると、エキスパートの再利用がうまくいかないようで、ガクッとパフォーマンスが落ちます。
+結果として、20 Token per sec ぐらいになってしまいます。体感でも数字以上にかなり遅く感じます。
+
+現在は対処として、基本はシングルプロンプトで使っているのですが、Claude Code のハーネスが勝手にサブエージェントを起動してしまうことがあるので、「絶対にサブエージェントは起動するな！」などと指示する一手間がかかっています。
+
+### 弱点 2: vs フロンティアモデル
+
+当初はフロンティアモデルにも匹敵！？とか思いましたが、使ってみると大袈裟だったと反省しています。
+まず、タスクを与えて完了するまでの実行時間が非常に長いです。Opus 5.5 だと 10 分で終わるような処理が 1 時間かかっている印象です。
+
+得られる結果は求めているもの次第なところがありますが、Opus を使っているときに比べて、何度か修正を指示する必要が出てくる印象です。
+
+### 弱点 3: Qwen 以外のモデルの扱い
+
+Strata でも執筆時点で [Inkling 2 Mini](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#inkling-2-mini-thinking-levels) や [Tencent Hy4-flash](https://github.com/Niko1221/Strata/blob/main/docs/MODELS.md#tencent-hy4-flash) がサポートされ、
+一見マルチモデル対応が進んでいるように見えるのですが、正直なところ、Qwen を使った時のような感動は得られていません。
+
+大きく二つの問題があります。まず、Qwen を使っているときは見られなかった、以下のような無限ループがよく発生することです。
+以下は Hy4-Flash に "hi" とプロンプトを送ったときです・・・。Inkling でも似たことが発生していました。設定によって回避できるかどうかはまだ試せていません。
+
+![img_1.png](img_1.png)
+
+スピードも問題で、出力速度もさることながら（Hy4-Flash で 30 Token/s がギリギリ出せる程度）、入力トークンの処理速度の差が顕著です。
+執筆時点での、Hy4-Flash と比較した時の数値です。
+
+| Metric | Swift 1.5 IQ3_S, 256K | Hy4-Flash Prune25, best setup (128K, 22 GiB expert cache) |
+|---|---|---|
+| Model size | 84 GB | 133 GB |
+| Decode, steady | 116–128 tok/s | 27.3 tok/s |
+| Prefill (no cache hit) | ~2,800 tok/s | **84 tok/s median** |
+
+上の結果にあるよう、Qwen だと 2000 tok/s 以上出るものが、80 token/s 前後しか出せていません。文字の読み込み速度が極端に悪く、コーディングエージェントとしては実用性がない状態です。
+
+あと気になるのが、執筆時点で [Qwen 4 の Max 以外がリリースされていないこと](https://qwen.ai/blog?id=qwen4-max) です。
+果たして今後も Qwen 系のモデルを使い続けられるのか・・・がわからなくなっており、できれば Qwen 以外のモデルも使えるようになりたいものの、選択肢が減ってしまいました。
+
+### 結論：もっと投資が必要
+
+バス転送速度 (1.6TB/s) が魅力的な A100 は単純な処理ならかなり速いのですが、やはり 100B 以上の LLM が当たり前になるにつれて、40GB のメモリ容量がかなり厳しくなってきました。
+MoE のような、もっと大きなイノベーションが来ない限りは、より多くの vRAM を搭載した GPU のほうが今の時代には適していると思います。
+NVLink などで複数 GPU を連結することも必要そうです。そして、こういった GPU と CPU に分散させて稼働させるアーキテクチャの場合、サーバー側のスペックもかなり重要になるかと思います。
+
+とはいえ愛着はあるので、今後も使っていきます。YouTube 上で上がっていた以下の動画にあるよう、退役したというには早すぎる GPU だとも思っています。
+
+https://www.youtube.com/shorts/vxKbSGtdD6w
+
+### まとめ
+
+Maya を試しましたが、うーん、な感想でした。Strata の最新状況もアップデートしました。
