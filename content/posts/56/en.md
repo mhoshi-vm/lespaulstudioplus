@@ -112,6 +112,9 @@ This is the one that bothers me most. Strata works by reading the prompt ahead, 
 Thanks to this, it sustains 100 tokens per sec for a single prompt, but when multiple prompts on completely different topics come in, expert reuse doesn't seem to work well and performance drops sharply.
 As a result, it falls to around 20 tokens per sec. It feels even slower than the numbers suggest.
 
+That said, if everything, including the model and the KV Cache, fits in vRAM, as with vLLM, I'd expect overall performance to hold up much better under parallel execution.
+In other words, I see this as a weakness specific to Strata's architecture.
+
 My current workaround is to stick to a single prompt, but the Claude Code harness sometimes launches subagents on its own, so I have to take the extra step of instructing it with things like "Never launch subagents!"
 
 ### Weakness 2: vs. Frontier Models
