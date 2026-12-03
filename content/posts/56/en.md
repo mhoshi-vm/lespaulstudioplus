@@ -155,6 +155,6 @@ That said, I'm attached to it, so I'll keep using it. As the YouTube video below
 
 https://www.youtube.com/shorts/vxKbSGtdD6w
 
-### Summary
+## Summary
 
 I tried Maya, and my impression was... hmm. I also shared an update on where Strata stands.

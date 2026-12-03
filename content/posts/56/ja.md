@@ -155,6 +155,6 @@ NVLink などで複数 GPU を連結することも必要そうです。そし�
 
 https://www.youtube.com/shorts/vxKbSGtdD6w
 
-### まとめ
+## まとめ
 
 Maya を試しましたが、うーん、な感想でした。Strata の最新状況もアップデートしました。
