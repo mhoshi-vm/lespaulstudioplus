@@ -13,6 +13,7 @@ With short prompts it puts out 86-106 Tokens/s, and prefill goes over 2000 tok/s
 
 Qwen4-35B-A3B came out right around the time I was writing [this post](../56).
 So here it is, the usual speed check. It's doing 100 tok/s. Once it goes over 100, it really does feel fast.
+Note that of the quantized models, I'm using Q6_K_XL. Going down to Q4, IQ3, IQ2 and so on should make it even faster.
 
 ![gif_1.gif](gif_1.gif)
 
