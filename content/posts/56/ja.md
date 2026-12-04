@@ -1,7 +1,7 @@
 ---
 title: "A100 (40GB) + Maya で GLM5.3-Flash を動かしたメモ（と Strata についてのアップデート）"
 date: "2026-12-04T12:00:00+09:00"
-tags: ["PrivateAI", "LLM", "CPU", "AI", "Qwen", "GLM"]
+tags: ["PrivateAI", "LLM", "CPU", "AI", "Qwen", "A100","GLM"]
 thumbnail: img_3.png
 ---
 

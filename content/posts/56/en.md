@@ -1,7 +1,7 @@
 ---
 title: "Notes on Running GLM5.3-Flash with Maya on an A100 (40GB) (Plus a Strata Update)"
 date: "2026-12-04T12:00:00+09:00"
-tags: ["PrivateAI", "LLM", "CPU", "AI", "Qwen", "GLM"]
+tags: ["PrivateAI", "LLM", "CPU", "AI", "Qwen", "A100","GLM"]
 thumbnail: img_3.png
 ---
 
