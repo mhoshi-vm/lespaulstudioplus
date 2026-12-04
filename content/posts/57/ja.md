@@ -1,162 +1,108 @@
 ---
-title: "Tanzu Platform お引越しメモ (Bosh Directorまで）"
-date: "2026-09-10T19:00:00+09:00"
-tags: ["Tanzu Platform", "Backup", "Restore", ""]
+title: "A100 (40GB) で Qwen4-35B-A3B を動かすためのメモ"
+date: "2026-12-04T18:00:00+09:00"
+tags: ["PrivateAI", "LLM", "GPU", "AI", "A100", "Qwen", "llama.cpp"]
 thumbnail: img.png
-draft: true
 ---
 
+A100 (40GB) で、先日出た Qwen4-35B-A3B を llama.cpp で動かしました。
+短いプロンプトで 86〜106 Tokens/s が出て、かつ Prefill も 2000 tok/s を超えてきました。
+<!--more-->
 
-# BOSH Director Backup Procedure (CLI)
+## 100 tok/s 出たぞー
 
-Reference notes for backing up the BOSH Director via `bbr` (BOSH Backup and Restore),
-including how to free up blobstore space beforehand if the director's persistent disk
-is too full to complete a backup.
+[この記事](../56) を書いている前後で、ちょうど Qwen4-35B-A3B が出てしまいました。
+というわけでドーンと、いつものスピードです。100 tok/s 出ています。やはり 100 を超えているとかなり速い印象です。
 
-## Environment facts
+![gif_1.gif](gif_1.gif)
 
-- Ops Manager `om` target: `https://pivotal-ops-manager.vpsmart.aws.lespaulstudioplus.info`
-- BOSH Director `om` installation_name: `p-bosh`
-- BOSH Director IP: `192.168.200.2`
-- `bbr` SSH username: `bbr`
-- Credential reference (for the bbr SSH key): `.director.bbr_ssh_credentials`
-  (fields: `private_key_pem`, `public_key_pem`)
+llama.cpp だと安定した数値を見るのが（今のところ）難しいのですが、コーディングアシストで使いながら某ツールで見たところ、以下を記録していました。
 
-### CLI aliases (from project CLAUDE.md)
+![img_1.png](img_1.png)
 
-```bash
-alias bosh="BOSH_CLIENT=ops_manager BOSH_CLIENT_SECRET=<client-secret> BOSH_CA_CERT=/var/tempest/workspaces/default/root_ca_certificate BOSH_ENVIRONMENT=192.168.200.2 bosh"
+Prefill（入力トークン）も重要なファクターなのですが、計測すると 2000-3000 tok/s ぐらいが最高値として出ており、
+コードアシストを含めてストレスなく使えそうです。
+
+もう一つ、「子供向けの 3D ランニングゲームを作って」と頼んだら、こんなゲームを作ってくれました。
+こういうゲーム作成自体は Strata + Qwen3.8 Flash-Next でもできていたのですが、出来上がるまでの時間（多分 1 分ほどで完成）がだいぶ短縮された印象です。
+Strata 時代は完成するまでに無駄な思考が多かったです。IQ3_S の量子化モデルを使っていたペナルティも関係しているかもしれませんが、Qwen4 35B が賢い、というのもあるのかもしれません。
+
+![gif_2.gif](gif_2.gif)
+
+## 環境
+
+- GPU: A100 SXM4 40GB
+- CPU: Xeon E5-2697 v4 * 8
+- メモリ: 32GB
+- エンジン: llama.cpp
+
+[この記事](../56) にも書いたように、Strata を使うようになってから、VM 側にメモリをかなり積む必要がありました（最終的に 80GB ぐらい積んでいました）。
+Qwen4 の 35B なら、vRAM にほぼ全ての処理を回せるので、メモリがかなり軽量（-50GB）になったのが気に入っています。
+仮想環境なので、余ったメモリは別の用途に使えそうです。「あれ、でも 32GB？」についてはあとで解説しますが、n-gram embedding を置くためにこのぐらいは必要になりそうです。
+
+## llama.cpp の起動パラメーター
+
+Strata の時はほとんどよしなにパラメーターを設定してくれましたが、llama.cpp に戻ったので、丁寧なパラメーター調整が必要です。
+
+llama.cpp（upstream の最新を CUDA で自前ビルド、`-DCMAKE_CUDA_ARCHITECTURES=80`）で、モデルは [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) の UD-Q6_K_XL です。
+最終的に、以下の構成で動かしています。
+
+```
+./build/bin/llama-server \
+  -m Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf \
+  -ngl 99 \
+  --n-cpu-moe 0 \
+  -c 655360 \
+  -np 2 \
+  --cache-type-k q4_0 \
+  --cache-type-v q4_0 \
+  --reasoning-effort low \
+  -lm mmap -lzm on -ot per_layer_token_embd=CPU \
+  --spec-type draft-mtp --spec-draft-n-max 2 \
+  --metrics \
+  --jinja \
+  --host <HOST> --port 8080 \
+  --api-key-file ./api-key
 ```
 
-`om` config (`env.yaml`):
+- **-ngl 99** : 全レイヤーを GPU に載せる。
+- **--n-cpu-moe N** : 先頭 N レイヤーの Expert を CPU（RAM）側に置く。途中で何度かこれを 0 より大きい値にして、RAM に MoE を置く実験をしたのですが、遅くなるので 0 にしました。
+- **-c と -np** : `-c` はスロット全体の合計。`-np 2` にすると、1 リクエストあたりの上限は `-c` の半分になります。
+- **--cache-type-k / --cache-type-v** : KV Cache の精度。q8_0 で半分、q4_0 でさらに約半分。品質への影響は未検証です。
+- **--reasoning-effort low** : チャットテンプレートに渡す思考の強さ。早く答えが欲しいので `low` にしています。
+- **-lm mmap -lzm on -ot per_layer_token_embd=CPU** : Unsloth のページで紹介されているロードオプション。
+- **--spec-type draft-mtp --spec-draft-n-max 2** : GGUF に最初から入っている MTP ヘッドで投機的デコードをする（らしい。これも Unsloth のページの内容）。
+- **--metrics** : Prometheus 形式の `/metrics` を有効にする。
+- **--jinja** : モデル付属のチャットテンプレートを使う。
+- **--api-key-file** : API キーをファイルから読む。`x-api-key` でも `Authorization: Bearer` でも通ります。
 
-```yaml
-target: https://pivotal-ops-manager.vpsmart.aws.lespaulstudioplus.info
-connect-timeout: 30
-request-timeout: 1800
-skip-ssl-validation: true
-username: admin
-password: "<password>"
-decryption-passphrase: "<password>"
-```
+この設定で、40GB の vRAM をほぼ使い尽くしています。
+今のところ、個人的には KV Cache を 640K まで増やせたのが収穫です。
+Qwen 3.8 はそもそも 256K が限界だったのですが、コードアシストをしていると結構な頻度で上限に達するので、増えたのはありがたいです。
 
-Actual secret values live in the project's `CLAUDE.md` — don't duplicate them elsewhere.
+## Qwen4-35B-A3B の感想
 
-## 1. Check disk space before attempting a backup
+感想をつらつらと書きます。
 
-`bbr` streams the director's blobstore (`/var/vcap/store/blobstore`) plus small DB
-dumps (director db, credhub db, uaa db, postgres) down to wherever you run `bbr` from.
-**The destination needs free space roughly equal to the current blobstore size** —
-uncompressed, and bbr does not stream-compress to disk as it goes.
+- [この記事](../52) で使っていた前のモデルの Qwen3.8-27B より速度が出ているだけでなく、当時大きな制約に感じていた KV Cache を増やすことにも成功しました。
+- Strata と違い、モデル・KV Cache を含めて vRAM でやりきっているので、仮想マシン側の CPU・メモリがかなり少なくて済むのが嬉しいです。
+- 35B という表記だと、昨今の 100B 以上のモデルと比べて品質が気になるところですが、精度は高いようです。
+- 35B とは別に、20B 分の n-gram embedding という検索テーブルを持っているらしく、vRAM とは別に 20GB ほどの領域が必要らしいです。
+これによって「実質 50B」（？）みたいな表記を見たので、品質を維持しているだけでなく、高いスピードも出せるみたいです。
+- 35B 分を全て vRAM に載せるため、量子化については私のマシンでは 6-Bit が限界のようです。
 
-```bash
-# Local destination disk
-df -h .
+量子化については過去のモデルの検証で痛い目にあっているので、6-Bit でいいのかは今後も検証していきます。
 
-# Remote director disk usage
-ssh -i bbr_ssh_key.pem bbr@192.168.200.2 \
-  "sudo df -h /var/vcap/store; sudo du -sh /var/vcap/store/*"
-```
+## Maya は？
 
-If free space is tight relative to blobstore size, do the cleanup in step 2 first.
+[前回の記事](../56) で Maya を使ってみたものの、Qwen4 の登場によって一気に色褪せてしまいました。
 
-## 2. (Optional) Shrink the blobstore with `bosh clean-up`
+- その後も Maya-S を試したものの、Tool 実行時の精度が異常に低かった
+- Maya-M にすると、出力トークン以上に入力トークンの速度がガクッと下がった（500 tok/s）
+- 私のような「速い GPU」と「遅い CPU」の組み合わせでは、CPU 側の比重が大きくなると、どうしても性能が悪くなるようです。
+- 結論：もっと金が必要です。
 
-Unused releases, stemcells, and compiled packages accumulate on the director over
-time (frequent upgrades, stemcell churn, tile redeploys) and are not removed
-automatically. See: https://knowledge.broadcom.com/external/article/428186
+## まとめ
 
-```bash
-# See what would be removed, without deleting anything
-bosh clean-up --dry-run -n --tty --no-color
-
-# Conservative cleanup: removes unused resources, keeps orphaned disks and the
-# 2 most recent stemcell/release versions
-bosh clean-up -n
-
-# Aggressive cleanup: removes ALL unreferenced releases/stemcells/compiled
-# packages, but still keeps orphaned disks
-bosh clean-up --all --keep-orphaned-disks -n
-
-# Most aggressive: also removes orphaned disks
-bosh clean-up --all -n
-```
-
-Notes:
-- `clean-up` only ever removes resources that are *unreferenced* by any current
-  deployment — it won't touch anything actually in use, so it may report nothing
-  to clean up if the blobstore is legitimately full of in-use artifacts.
-- After `--all`, disk usage may take a short while to settle (async reclaim) —
-  re-run `df -h` / `du -sh` a minute later if numbers look inconsistent.
-- This is disruptive in the sense that removed release/stemcell versions can no
-  longer be used to redeploy without re-uploading them — fine for versions no
-  longer referenced by any deployment, but confirm that's the case for your
-  environment before running `--all`.
-
-## 3. Extract the bbr SSH private key from Ops Manager
-
-```bash
-om -e env.yaml credentials -p p-bosh -c .director.bbr_ssh_credentials -t json \
-  > bbr_ssh_creds.json
-
-# Extract the private_key_pem field and write it out as a real PEM file
-python3 -c "
-import json
-d = json.load(open('bbr_ssh_creds.json'))
-open('bbr_ssh_key.pem', 'w').write(d['credential']['private_key_pem'])
-"
-chmod 600 bbr_ssh_key.pem
-```
-
-## 4. Pre-backup check
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  pre-backup-check
-```
-
-## 5. Run the backup
-
-Run this in `tmux`/`nohup` or background it — it can take a long time depending on
-blobstore size.
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  backup
-```
-
-This produces a timestamped directory (e.g. `192.168.200.2_YYYYMMDDThhmmssZ/`)
-containing per-job backup archives (director, blobstore, credhub db, uaa db,
-count-cores) plus a metadata file.
-
-## 6. If the backup fails or is interrupted: clean up before retrying
-
-`bbr` leaves locks and remote staging data (under `/var/vcap/store/bbr-backup` on
-the director) if a backup run dies mid-way. Always run this before attempting
-another backup:
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  backup-cleanup
-```
-
-This unlocks any jobs left locked (e.g. uaa, credhub) and removes remote temp
-files. Safe to run any time; it's a no-op if the director is already clean.
-
-## Troubleshooting reference
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| Backup fails partway with "no space left on device" | Destination disk smaller than blobstore | Free space (step 2), or run `bbr` from/to a host with more disk (blobstore-size + overhead) |
-| Backup left director locked / next attempt errors about existing backup | Previous run died without cleanup | `bbr director ... backup-cleanup` before retrying |
-| `bosh clean-up --dry-run` shows nothing removable | Blobstore is genuinely all in-use artifacts | Nothing to reclaim via clean-up; reduce deployed product/stemcell versions instead, or size the backup destination for the real blobstore size |
-| `du -sh` numbers look inconsistent right after `clean-up --all` | Async disk reclaim still settling | Wait ~1 min and re-check |
+A100 (40GB) で Qwen4-35B-A3B が動きました。
+しばらくメインエンジンにしてみます。Strata とどちらがいいか楽しみです。Maya は一旦眠らせます。
