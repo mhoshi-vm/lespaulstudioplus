@@ -39,6 +39,7 @@ In the Strata days there was a lot of wasted thinking before it finished. The pe
 As I wrote in [this post](../56), once I started using Strata, I had to give the VM a lot of memory (about 80GB in the end).
 With Qwen4 35B, almost all of the processing runs in vRAM, so the memory footprint is much lighter (-50GB), which I like.
 Since this is a virtual environment, I can use the spare memory for other things. As for "wait, still 32GB?", I'll explain later, but it looks like about this much is needed to hold the n-gram embedding.
+That said, looking at the actual machine, hardly any of the 32GB is being used, so I may reduce it in the future.
 
 ## llama.cpp Launch Parameters
 
