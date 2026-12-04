@@ -148,8 +148,10 @@ Here are the numbers compared with Hy4-Flash as of this writing.
 
 As the results show, where Qwen does over 2000 tok/s, this only manages around 80 token/s. Reading input is extremely slow, which makes it impractical for a coding agent.
 
-Another concern is that, as of this writing, [nothing but Max has been released for Qwen 4](https://qwen.ai/blog?id=qwen4-max).
-I'm no longer sure I'll be able to keep using Qwen models... I'd like to be able to use models other than Qwen, but the options have shrunk.
+<del>Another concern is that, as of this writing, [nothing but Max has been released for Qwen 4](https://qwen.ai/blog?id=qwen4-max).
+I'm no longer sure I'll be able to keep using Qwen models... I'd like to be able to use models other than Qwen, but the options have shrunk.</del>
+
+Or so I thought, and then [Qwen4-35B-A3B came out](https://huggingface.co/Qwen/Qwen4-35B-A3B) right on cue.
 
 ### Conclusion: More Investment Needed
 
