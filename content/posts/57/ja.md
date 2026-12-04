@@ -52,10 +52,10 @@ llama.cpp（upstream の最新を CUDA で自前ビルド、`-DCMAKE_CUDA_ARCHIT
   -m Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf \
   -ngl 99 \
   --n-cpu-moe 0 \
-  -c 655360 \
+  -c 524288 \
   -np 2 \
-  --cache-type-k q4_0 \
-  --cache-type-v q4_0 \
+  --cache-type-k q8_0 \
+  --cache-type-v q8_0 \
   --reasoning-effort low \
   -lm mmap -lzm on -ot per_layer_token_embd=CPU \
   --spec-type draft-mtp --spec-draft-n-max 2 \
@@ -68,7 +68,7 @@ llama.cpp（upstream の最新を CUDA で自前ビルド、`-DCMAKE_CUDA_ARCHIT
 - **-ngl 99** : 全レイヤーを GPU に載せる。
 - **--n-cpu-moe N** : 先頭 N レイヤーの Expert を CPU（RAM）側に置く。途中で何度かこれを 0 より大きい値にして、RAM に MoE を置く実験をしたのですが、遅くなるので 0 にしました。
 - **-c と -np** : `-c` はスロット全体の合計。`-np 2` にすると、1 リクエストあたりの上限は `-c` の半分になります。
-- **--cache-type-k / --cache-type-v** : KV Cache の精度。q8_0 で半分、q4_0 でさらに約半分。品質への影響は未検証です。
+- **--cache-type-k / --cache-type-v** : KV Cache の精度。q8_0 で半分、q4_0 でさらに約半分。当初は q4_0 にしていたのですが、入力や出力から文字が欠損するような現象が見られたので、q8_0 にしました。
 - **--reasoning-effort low** : チャットテンプレートに渡す思考の強さ。早く答えが欲しいので `low` にしています。
 - **-lm mmap -lzm on -ot per_layer_token_embd=CPU** : Unsloth のページで紹介されているロードオプション。
 - **--spec-type draft-mtp --spec-draft-n-max 2** : GGUF に最初から入っている MTP ヘッドで投機的デコードをする（らしい。これも Unsloth のページの内容）。
@@ -77,7 +77,7 @@ llama.cpp（upstream の最新を CUDA で自前ビルド、`-DCMAKE_CUDA_ARCHIT
 - **--api-key-file** : API キーをファイルから読む。`x-api-key` でも `Authorization: Bearer` でも通ります。
 
 この設定で、40GB の vRAM をほぼ使い尽くしています。
-今のところ、個人的には KV Cache を 640K まで増やせたのが収穫です。
+今のところ、個人的には KV Cache を 512K まで増やせたのが収穫です。
 Qwen 3.8 はそもそも 256K が限界だったのですが、コードアシストをしていると結構な頻度で上限に達するので、増えたのはありがたいです。
 
 ## Qwen4-35B-A3B の感想

@@ -52,10 +52,10 @@ This is the configuration I ended up with.
   -m Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf \
   -ngl 99 \
   --n-cpu-moe 0 \
-  -c 655360 \
+  -c 524288 \
   -np 2 \
-  --cache-type-k q4_0 \
-  --cache-type-v q4_0 \
+  --cache-type-k q8_0 \
+  --cache-type-v q8_0 \
   --reasoning-effort low \
   -lm mmap -lzm on -ot per_layer_token_embd=CPU \
   --spec-type draft-mtp --spec-draft-n-max 2 \
@@ -68,7 +68,7 @@ This is the configuration I ended up with.
 - **-ngl 99** : Put all layers on the GPU.
 - **--n-cpu-moe N** : Place the experts of the first N layers on the CPU (RAM) side. Along the way I experimented several times with values above 0 to put MoE in RAM, but it got slower, so I settled on 0.
 - **-c and -np** : `-c` is the total across all slots. With `-np 2`, the limit per request is half of `-c`.
-- **--cache-type-k / --cache-type-v** : The precision of the KV Cache. q8_0 halves it, and q4_0 roughly halves it again. I haven't verified the impact on quality.
+- **--cache-type-k / --cache-type-v** : The precision of the KV Cache. q8_0 halves it, and q4_0 roughly halves it again. I started with q4_0, but saw characters going missing from the input and output, so I switched to q8_0.
 - **--reasoning-effort low** : The reasoning effort passed to the chat template. I want answers fast, so I set it to `low`.
 - **-lm mmap -lzm on -ot per_layer_token_embd=CPU** : Load options recommended on the Unsloth page.
 - **--spec-type draft-mtp --spec-draft-n-max 2** : Speculative decoding using the MTP head that ships in the GGUF (apparently; this is also from the Unsloth page).
@@ -77,7 +77,7 @@ This is the configuration I ended up with.
 - **--api-key-file** : Read the API key from a file. Both `x-api-key` and `Authorization: Bearer` work.
 
 With this setup, the 40GB of vRAM is almost fully used.
-So far, the personal win for me is being able to raise the KV Cache to 640K.
+So far, the personal win for me is being able to raise the KV Cache to 512K.
 Qwen 3.8 topped out at 256K to begin with, and I hit that limit fairly often during coding assistance, so the increase is very welcome.
 
 ## Impressions of Qwen4-35B-A3B
