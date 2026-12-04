@@ -78,7 +78,7 @@ This is the configuration I ended up with.
 - **--api-key-file** : Read the API key from a file. Both `x-api-key` and `Authorization: Bearer` work.
 
 With this setup, the 40GB of vRAM is almost fully used.
-So far, the personal win for me is being able to raise the KV Cache to 512K.
+So far, the personal win for me is being able to raise the KV Cache to 512K (with `-np 2`, each prompt gets half of that).
 Qwen 3.8 topped out at 256K to begin with, and I hit that limit fairly often during coding assistance, so the increase is very welcome.
 
 ## Impressions of Qwen4-35B-A3B

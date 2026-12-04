@@ -78,7 +78,7 @@ llama.cpp（upstream の最新を CUDA で自前ビルド、`-DCMAKE_CUDA_ARCHIT
 - **--api-key-file** : API キーをファイルから読む。`x-api-key` でも `Authorization: Bearer` でも通ります。
 
 この設定で、40GB の vRAM をほぼ使い尽くしています。
-今のところ、個人的には KV Cache を 512K まで増やせたのが収穫です。
+今のところ、個人的には KV Cache を 512K（`-np 2` にしたので、1 プロンプトあたりはその半分）まで増やせたのが収穫です。
 Qwen 3.8 はそもそも 256K が限界だったのですが、コードアシストをしていると結構な頻度で上限に達するので、増えたのはありがたいです。
 
 ## Qwen4-35B-A3B の感想
