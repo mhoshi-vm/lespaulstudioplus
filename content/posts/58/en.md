@@ -2,7 +2,7 @@
 title: "Notes on Running Muse Glimmer 1.5 on an A100 (40GB) (and a Look Back at 2026)"
 date: "2026-12-22T18:00:00+09:00"
 tags: ["PrivateAI", "LLM", "GPU", "AI", "A100", "Muse", "Qwen"]
-thumbnail: img.png
+thumbnail: img_3.png
 ---
 
 I ran the recently released Muse Glimmer 1.5 on an A100 (40GB).

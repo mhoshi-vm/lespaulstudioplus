@@ -2,7 +2,7 @@
 title: "A100 (40GB) で Muse Glimmer 1.5 を動かすためのメモ（と 2026 年の総括）"
 date: "2026-12-22T18:00:00+09:00"
 tags: ["PrivateAI", "LLM", "GPU", "AI", "A100", "Muse", "Qwen"]
-thumbnail: img.png
+thumbnail: img_3.png
 ---
 
 A100 (40GB) で、先日出た Muse Glimmer 1.5 を動かしました。
