@@ -16,7 +16,7 @@ Its highlights:
 
 - Made by Meta
 - Apache 2.0
-- A 30G dense model
+- A 30B dense model
 - Scores higher than Qwen4 35B on benchmarks
 - Said to be [on par with Haiku 5.5](https://thenewstack.io/meta-muse-glimmer-1-5-local/)
 
@@ -58,14 +58,15 @@ Note that the table below shows the setups I finally settled on as stable for my
 
 ### Models run on the A100 (40G) compared - 2026 edition
 
-![img_2.png](img_2.png)
+![img.png](img.png)
 
 *1 "Context size" here is not the model's own limit, but the value I settled on after trying various settings.
 
-- From this table, the winner is Muse Glimmer 1.5.
+- From this table, the winner is Muse Glimmer 1.5. Its numbers are hard to believe for a model of its size.
 - Muse Glimmer's weak point for now, or rather something I haven't mastered yet, is that I don't understand how Muse Inference handles memory, and the
   `429: Request capacity exhausted; retry later` error, which signals running out of vRAM, shows up regularly. So I've marked its stability down one rank (for now).
-- Going by the models themselves, Maya with GLM 5.3 should have the best quality... but as I wrote in [this post](../56), the bottleneck ends up being the host's CPU and memory, not the A100.
+- Going by the models themselves, Maya with GLM 5.3-Flash should have the best quality... but as I wrote in [this post](../56), the bottleneck ends up being the host's CPU and memory, not the A100.
+- That said, looking at the Terminal Bench scores, Muse Glimmer 1.5 scarily comes out higher than GLM 5.3-Flash...
 - Strata and Maya use an architecture that moves experts such as the engram table out of vRAM, so their weak point was needing a lot of RAM. Even Qwen4 ended up needing more than 40GB of memory. With Muse that becomes almost unnecessary, which is a very big advantage.
 - Strata already has its parameters and such optimized, so I could use it with almost no tuning. That's why it gets the highest stability rank.
 - Using Strata was the biggest shock of the year. That said, when I gave it agentic tasks, its quality and how slowly it produced answers really stood out.
