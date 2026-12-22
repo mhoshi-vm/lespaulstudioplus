@@ -1,220 +1,81 @@
 ---
-title: "Tanzu Platform で、VKS へ cf push メモ"
-date: "2026-11-09T13:00:00+09:00"
-tags: ["Tanzu Platform", "VCF", "VKS"]
+title: "A100 (40GB) で Muse Glimmer 1.5 を動かすためのメモ（と 2026 年の総括）"
+date: "2026-12-22T18:00:00+09:00"
+tags: ["PrivateAI", "LLM", "GPU", "AI", "A100", "Muse", "Qwen"]
 thumbnail: img.png
-draft: true
 ---
 
-Tanzu Platform 11 から、VCFのVKS(vSphere Kubernetes Services) のインストールができるようになりました。
-ここでは
+A100 (40GB) で、先日出た Muse Glimmer 1.5 を動かしました。
+品質、スピード、構成のいずれも、過去最高クラスの結果が出ました。
+<!--more-->
+
+## はじめに
+
+[この記事](../57) を書いてから二週間ほどですが、シングル GPU LLM の救世主ともいえる Muse Glimmer 1.5 が出ました。
+特徴は以下です。
+
+- Meta 社製
+- Apache 2.0
+- 30G の Dense Model
+- ベンチマークの測定結果が Qwen4 35B より高い
+- [Haiku 5.5 並み](https://thenewstack.io/meta-muse-glimmer-1-5-local/) といわれている
 
 
+特に気にしないようにしていましたが、いままでは Qwen ブランドにかなり依存した状態でした。そこに、ついに第二の選択肢が出てきました。
+また、過去の記事では Mixture of Experts (MoE) モデルばかりでしたが、今回は [Qwen3.8:27B 以来の Dense Model](../52) です。
 
+## 300 tok/s !?
 
-# インストールについて
+この比較が今となってどの程度意味があるかは不明ですが、「Spring のサンプルコードを作って」と頼んだときのスピードがこちらです。
 
+![gif1.gif](gif1.gif)
 
-# Cloud Foundry の機能の再現度合い
+300 tok/s（スクリーンショットは 60 秒平均で 360 tok/s）というとんでもない数字が出ています。速すぎて "Long" という単語をつけています。このスピードで、ベンチマーク上は Qwen4 を圧倒しているのだから恐ろしいです。
+[この記事](../57) や [この記事](../53) では 100〜140 tok/s だったので、Qwen の 2〜3 倍のスピードが出てしまっています。
 
-- cf push : 再現できている。生まれたコンテナのルーティングは、AntreaのNodePortLocalを使ってGoRouterからのルーティングをうけている
-- buildpacks : 再現できている。Buildpack の種類も、スタンダードな Buildpack だけでなく、Agent Buildpack などの最新のものも対応できている。
-- cf logs : 再現できている。cf logs をうつことで、対象アプリケーションのログがみれるだけでなく、削除ずみコンテナのログも一定期間のこっている。
-- cf bind-service / cf user-provided-service : 再現できている。元々はCloud Foundry でのミドルウェアとの接続情報をシークレットで登録した場合の
-- cf create-service : 再現できている。とはいえ、これはシンプルで cf create-service をして生まれたサービスは基本BoshVMとして起動する。
-- container-to-container(C2C) network : 再現できている。コンテナ間の通信はデフォルトで拒否となっており、"cf add-network-policy" をすることで通信が可能になる。
-- 
+![img_1.png](img_1.png)
 
+なお、ここでは `Muse Inference` と呼ばれる、Muse Glimmer を動かすために最適化された専用エンジンを使っています。
 
-# Kubernetes 上での見え方について
+## 環境
 
+- GPU: A100 SXM4 40GB
+- CPU: 8 vCPU / RAM 64GB
+- OS: Ubuntu 26.04
+- ランナー: `muse-inference`
+- バリアント: `cuda-int4-text-vision`（重み約 17GB）
 
-### スペース名
+[この記事](../52) にも書いたように、A100 は古い GPU なので NVFP4 などの量子化に対応しておらず、INT4 量子化を使っています。
+RAM の 64GB は Strata の構成を引き継いでいるだけで、実際にはほぼ使われていませんでした。
 
-```
-machi@machi:~/work/vyos-mon/src/test/java/com/example/vyosmon/update$ cf spaces
-Getting spaces in org vks as admin...
+## いろんなモデルを A100 で利用してみて
 
-name
-+ agent-demo
-```
+A100 を入手したときは、ここまでオンプレ LLM 事情が変わるとは思っていませんでした。
+今年はもうこれ以上は出ないだろうと予想して、[これまでに試してきた様々な構成](https://notes.lespaulstudioplus.info/tags/A100) を改めてまとめました。
 
+また、[この記事](../56) からのアップデートとして、Qwen4 も Strata を使い始め、スピードが大きく更新されています。
+なお、下の表には、個人的な使い方で最終的に安定したセットアップを載せています。
 
+### A100 (40G) で動かしたモデルの比較表 - 2026 年版
 
-```
-mh013301@PJQ72XCV5C ~ % kubectl get ns -L cf-space
-NAME                                         STATUS   AGE     CF-SPACE
-...
-space-e3445bc9-8603-4540-94e1-45c03fa1adb3   Active   6h18m   agent-demo
-```
+![img_2.png](img_2.png)
 
-```
-% kubectl config set-context --current --namespace=space-e3445bc9-8603-4540-94e1-45c03fa1adb3
-Context "tnz-b86b046e09-admin@tnz-b86b046e09" modified.
-```
+*1 ここでいう「コンテキストサイズ」はモデル自体の上限ではなく、いろいろ試して最終的に落ち着いた値
 
-## pod 名
+- この表から、覇者は Muse Glimmer 1.5。
+- Muse Glimmer の現時点での欠点、というよりまだ使いこなせていない点として、Muse Inference のメモリの扱いがわかっておらず、vRAM 超過を表す
+  `429: Request capacity exhausted; retry later` エラーが定期的に起きている。なので、安定性は（今のところ）ランクを一つ落としている。
+- モデル自体の性能を考えれば、GLM 5.3 を使った Maya が一番品質が高いはず・・・なのですが、[この記事](../56) で書いたように、A100 ではなくホスト側の CPU・メモリがボトルネックになってしまっている。
+- Strata / Maya は engram table などのエキスパートを vRAM の外に出すアーキテクチャのため、RAM の搭載量が多く必要になるのがネックだった。Qwen4 ですら、最終的に 40GB 以上のメモリが必要だった。Muse にすることでこれがほぼ不要になるのは、非常に大きなメリットである。
+- Strata はパラメーターなどの最適化が済んでいるので、ほぼチューニングなしで使えていた。よって安定性は一番高いランクに。
+- 今年は Strata を使ったことが一番の衝撃だった。ただし、エージェントタスクを担わせると、どうしても品質や回答を作るまでの遅さが悪目立ちしていた。
+- 量子化をなめてはいけない。最初のころはよくわかっておらず、量子化モデルでメモリを減らしていたが、IQ1 などを使うと体感できるほど品質が悪くなる。可能な限り量子化は避けるべきだが、A100 の 40GB の vRAM に載るギリギリの量を見極めて選ばないといけない。
+- コンテキストサイズもできるだけ大きいほうがいい。Claude Code などと接続する場合、128k だと足りない印象（高頻度で自動圧縮が走る）。Muse Glimmer にして 512k まで増やせたのは大きな収穫だった。
+- どのモデルでも、A100 だと最終的に「足りない・・・」という感覚が生まれてしまう。特に vRAM 量。やはり vRAM をケチってはいけない。
+- A100 のバス速度は天下一品で、vRAM 問題さえクリアできれば、トップクラスのスピードを出せている。
 
-mh013301@PJQ72XCV5C ~ % kubectl get po -L tanzu.vmware.com/app
-NAME                               READY   STATUS    RESTARTS   AGE     APP
-lrp-04033bb7-aaec-43b5-6d3a-06f7   2/2     Running   0          4d22h   email-demo
-lrp-3a968dda-764c-4cfb-6fac-0625   2/2     Running   0          4d22h   demo-agent
-lrp-4be84598-e146-4230-7ef8-c54b   2/2     Running   0          4d22h   esxi-tier-mcp
-lrp-7319919e-ee92-4f94-57a9-0d45   2/2     Running   0          4d22h   vsphere-mcp
+A100 を入手してから、いろいろ勉強させていただきました。
 
+## まとめ
 
-
-
-# BOSH Director Backup Procedure (CLI)
-
-Reference notes for backing up the BOSH Director via `bbr` (BOSH Backup and Restore),
-including how to free up blobstore space beforehand if the director's persistent disk
-is too full to complete a backup.
-
-## Environment facts
-
-- Ops Manager `om` target: `https://pivotal-ops-manager.vpsmart.aws.lespaulstudioplus.info`
-- BOSH Director `om` installation_name: `p-bosh`
-- BOSH Director IP: `192.168.200.2`
-- `bbr` SSH username: `bbr`
-- Credential reference (for the bbr SSH key): `.director.bbr_ssh_credentials`
-  (fields: `private_key_pem`, `public_key_pem`)
-
-### CLI aliases (from project CLAUDE.md)
-
-```bash
-alias bosh="BOSH_CLIENT=ops_manager BOSH_CLIENT_SECRET=<client-secret> BOSH_CA_CERT=/var/tempest/workspaces/default/root_ca_certificate BOSH_ENVIRONMENT=192.168.200.2 bosh"
-```
-
-`om` config (`env.yaml`):
-
-```yaml
-target: https://pivotal-ops-manager.vpsmart.aws.lespaulstudioplus.info
-connect-timeout: 30
-request-timeout: 1800
-skip-ssl-validation: true
-username: admin
-password: "<password>"
-decryption-passphrase: "<password>"
-```
-
-Actual secret values live in the project's `CLAUDE.md` — don't duplicate them elsewhere.
-
-## 1. Check disk space before attempting a backup
-
-`bbr` streams the director's blobstore (`/var/vcap/store/blobstore`) plus small DB
-dumps (director db, credhub db, uaa db, postgres) down to wherever you run `bbr` from.
-**The destination needs free space roughly equal to the current blobstore size** —
-uncompressed, and bbr does not stream-compress to disk as it goes.
-
-```bash
-# Local destination disk
-df -h .
-
-# Remote director disk usage
-ssh -i bbr_ssh_key.pem bbr@192.168.200.2 \
-  "sudo df -h /var/vcap/store; sudo du -sh /var/vcap/store/*"
-```
-
-If free space is tight relative to blobstore size, do the cleanup in step 2 first.
-
-## 2. (Optional) Shrink the blobstore with `bosh clean-up`
-
-Unused releases, stemcells, and compiled packages accumulate on the director over
-time (frequent upgrades, stemcell churn, tile redeploys) and are not removed
-automatically. See: https://knowledge.broadcom.com/external/article/428186
-
-```bash
-# See what would be removed, without deleting anything
-bosh clean-up --dry-run -n --tty --no-color
-
-# Conservative cleanup: removes unused resources, keeps orphaned disks and the
-# 2 most recent stemcell/release versions
-bosh clean-up -n
-
-# Aggressive cleanup: removes ALL unreferenced releases/stemcells/compiled
-# packages, but still keeps orphaned disks
-bosh clean-up --all --keep-orphaned-disks -n
-
-# Most aggressive: also removes orphaned disks
-bosh clean-up --all -n
-```
-
-Notes:
-- `clean-up` only ever removes resources that are *unreferenced* by any current
-  deployment — it won't touch anything actually in use, so it may report nothing
-  to clean up if the blobstore is legitimately full of in-use artifacts.
-- After `--all`, disk usage may take a short while to settle (async reclaim) —
-  re-run `df -h` / `du -sh` a minute later if numbers look inconsistent.
-- This is disruptive in the sense that removed release/stemcell versions can no
-  longer be used to redeploy without re-uploading them — fine for versions no
-  longer referenced by any deployment, but confirm that's the case for your
-  environment before running `--all`.
-
-## 3. Extract the bbr SSH private key from Ops Manager
-
-```bash
-om -e env.yaml credentials -p p-bosh -c .director.bbr_ssh_credentials -t json \
-  > bbr_ssh_creds.json
-
-# Extract the private_key_pem field and write it out as a real PEM file
-python3 -c "
-import json
-d = json.load(open('bbr_ssh_creds.json'))
-open('bbr_ssh_key.pem', 'w').write(d['credential']['private_key_pem'])
-"
-chmod 600 bbr_ssh_key.pem
-```
-
-## 4. Pre-backup check
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  pre-backup-check
-```
-
-## 5. Run the backup
-
-Run this in `tmux`/`nohup` or background it — it can take a long time depending on
-blobstore size.
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  backup
-```
-
-This produces a timestamped directory (e.g. `192.168.200.2_YYYYMMDDThhmmssZ/`)
-containing per-job backup archives (director, blobstore, credhub db, uaa db,
-count-cores) plus a metadata file.
-
-## 6. If the backup fails or is interrupted: clean up before retrying
-
-`bbr` leaves locks and remote staging data (under `/var/vcap/store/bbr-backup` on
-the director) if a backup run dies mid-way. Always run this before attempting
-another backup:
-
-```bash
-bbr director \
-  --private-key-path bbr_ssh_key.pem \
-  --username bbr \
-  --host 192.168.200.2 \
-  backup-cleanup
-```
-
-This unlocks any jobs left locked (e.g. uaa, credhub) and removes remote temp
-files. Safe to run any time; it's a no-op if the director is already clean.
-
-## Troubleshooting reference
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| Backup fails partway with "no space left on device" | Destination disk smaller than blobstore | Free space (step 2), or run `bbr` from/to a host with more disk (blobstore-size + overhead) |
-| Backup left director locked / next attempt errors about existing backup | Previous run died without cleanup | `bbr director ... backup-cleanup` before retrying |
-| `bosh clean-up --dry-run` shows nothing removable | Blobstore is genuinely all in-use artifacts | Nothing to reclaim via clean-up; reduce deployed product/stemcell versions instead, or size the backup destination for the real blobstore size |
-| `du -sh` numbers look inconsistent right after `clean-up --all` | Async disk reclaim still settling | Wait ~1 min and re-check |
+A100 (40GB) で Muse Glimmer 1.5 が動きました。また、2026 年の A100 ライフを総括しました。
